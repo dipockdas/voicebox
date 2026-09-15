@@ -17,6 +17,9 @@ from ..utils.hf_offline_patch import patch_huggingface_hub_offline, ensure_origi
 patch_huggingface_hub_offline()
 ensure_original_qwen_config_cached()
 
+# ICL exact-trim patch is applied lazily after model load (see _load_model_sync)
+# to avoid importing mlx_audio on non-ARM CI where it is not installed.
+
 from . import TTSBackend, STTBackend, LANGUAGE_CODE_TO_NAME, WHISPER_HF_REPOS
 from .base import is_model_cached, combine_voice_prompts as _combine_voice_prompts, model_load_progress
 from ..utils.cache import get_cache_key, get_cached_voice_prompt, cache_voice_prompt
@@ -99,6 +102,18 @@ class MLXTTSBackend:
             logger.info("Loading MLX TTS model %s...", model_size)
 
             self.model = load(model_path)
+
+        # Apply exact-trim patch for ICL voice cloning (reference-audio leak).
+        # This replaces the proportional trim in mlx_audio's _generate_icl with
+        # a decode-measured exact cut so the output does not contain the
+        # reference audio. Safe to call repeatedly; no-ops on second call or
+        # when mlx_audio is not installed.
+        try:
+            from ..utils.mlx_icl_patch import patch_mlx_audio_icl_exact_trim
+
+            patch_mlx_audio_icl_exact_trim()
+        except Exception as e:
+            logger.debug("ICL exact-trim patch not applied: %s", e)
 
         self._current_model_size = model_size
         self.model_size = model_size
